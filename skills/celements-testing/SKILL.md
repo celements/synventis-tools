@@ -21,9 +21,7 @@ Test behavior directly at an appropriate method boundary. Where useful for focus
 
 Name test methods `test_methodTested_testCase`. Name setup methods `prepareTest`.
 
-## Unit-Test Setup
-
-For tests requiring the unit-test harness:
+## Unit-Test Setup With `AbstractComponentTest`
 
 1. Extend `AbstractComponentTest`.
 2. Register common collaborators with `registerComponentMocks(...)` in the `@Before` method `prepareTest`.
@@ -37,7 +35,7 @@ For tests requiring the unit-test harness:
 
 Load controllers, listeners, services, roles, and hinted components through the inherited `getBeanFactory().getBean(...)`. For example, use `getBeanFactory().getBean(MyClass.CLASS_DEF_HINT, ClassDefinition.class)` for a hinted class definition. Do not use `SpringContextProvider.getBeanFactory().getBean(...)` or `com.xpn.xwiki.web.Utils.getComponent(...)` in these tests.
 
-Load the class under test from the container when its wiring matters instead of constructing it manually. Keep harness infrastructure such as the registered `org.xwiki.context.Execution` unless the scenario requires a replacement.
+Obtain component or bean subjects through the inherited `getBeanFactory()` rather than constructing them manually. Keep harness infrastructure such as the registered `org.xwiki.context.Execution` unless the scenario requires a replacement.
 
 ## Mock Lifecycle
 
