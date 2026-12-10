@@ -13,6 +13,14 @@ Use Velocity for server-rendered markup, template composition, configuration, an
 
 Write VTL compatible with Apache Velocity 1.7 and consult its official [VTL reference](https://velocity.apache.org/engine/1.7/vtl-reference.html) and [user guide](https://velocity.apache.org/engine/1.7/user-guide.html). Verify any newer Velocity example before use. Current XWiki documentation is not authoritative for Celements, which forked XWiki long ago.
 
+## Runtime Configuration
+
+Shared defaults are defined in `org.xwiki.velocity.internal.DefaultVelocityConfiguration` in the `celements-base/celements-xwiki-velocity` module. Applications can override properties and tools through `velocity.properties` and `velocity.tools` in `WEB-INF/xwiki.properties`. Check the target application's overrides when behavior differs from the shared defaults.
+
+- **Null assignment:** With the Celements default `directive.set.null.allowed=true`, `#set($value = ...)` replaces the previous value even when the result is null. Do not initialize the variable to `''` first.
+- **Inline macros:** `velocimacro.permissions.allow.inline.local.scope=true` makes inline macro definitions local to the defining template. Do not assume another template can call them. This setting controls macro visibility, not the scope of variables assigned inside a macro.
+- **Java access:** Celements uses secure introspection and deprecated API checks. A public Java method is not necessarily callable from VTL; prefer the exposed ScriptServices and verify their template usage.
+
 ## Keep Templates on Disk
 
 Store substantial VTL in version-controlled `.vm` files and compose it with `#parse('path/to/template.vm')`. Keep Wiki or XAR content limited to integration, reuse shared templates, and do not use `#evaluate` as a substitute for disk templates. Move complex logic to Java when practical; otherwise split it into focused templates.
@@ -25,7 +33,7 @@ Resolve and serialize document references through `$services.reference` when the
 
 ## Render Safely
 
-Use `$!value` or `$!{value}` for legitimately nullable output; use braces next to adjacent text and an explicit `#if` when absence changes behavior. Quiet references suppress unresolved expressions but neither supply defaults nor encode output.
+Use `$!value` (or `$!{value}` next to adjacent text) when a missing value should render as blank. Use `#if` only when absence should change the markup or behavior.
 
 Encode every dynamic value for its destination:
 
@@ -41,7 +49,7 @@ Before any request-triggered save, delete, or other mutation, check authorizatio
 ## Review Flow
 
 1. Confirm that Velocity fits the responsibility and that substantial VTL resides on disk.
-2. Check syntax and behavior against Velocity 1.7 sources.
+2. Check syntax against Velocity 1.7 sources. For runtime behavior, check the Celements configuration and application overrides rather than assuming upstream defaults.
 3. Trace changed service calls to local implementations and tests.
 4. Classify each dynamic output context and each request-triggered mutation.
 5. Verify quiet references, encoding, authorization, and CSRF handling from those classifications.
