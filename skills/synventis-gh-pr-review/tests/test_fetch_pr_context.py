@@ -34,6 +34,8 @@ class FakeRestClient:
 
     def rest(self, endpoint, fields):
         self.calls.append((endpoint, fields.copy()))
+        if endpoint == "pulls/42":
+            return {"changed_files": self.changed_files}
         return self.responses[fields["page"] - 1]
 
 
@@ -117,6 +119,10 @@ def commit_node(index):
         "committer": {"login": "committer"},
         "parents": parent,
     }
+
+
+def file_record(path, status="added", sha="blob"):
+    return {"filename": path, "status": status, "sha": sha}
 
 
 class PullRequestTargetTest(unittest.TestCase):
@@ -242,10 +248,10 @@ class PaginationTest(unittest.TestCase):
 
     def test_allows_different_files_with_same_blob_sha(self):
         first_page = [
-            {"filename": f"src/file-{index}.ts", "sha": f"sha-{index}"}
+            file_record(f"src/file-{index}.ts", sha=f"sha-{index}")
             for index in range(100)
         ]
-        second_page = [{"filename": "src/copy.ts", "sha": "sha-0"}]
+        second_page = [file_record("src/copy.ts", sha="sha-0")]
         client = FakeRestClient([first_page, second_page])
         items, completeness = fetch_pr_context._paginate_rest_list(
             client,
@@ -468,6 +474,121 @@ class CommitCollectionTest(unittest.TestCase):
         fetch_arguments = run_git.call_args_list[1].args[0]
         self.assertIn("+refs/heads/main:refs/synventis/base", fetch_arguments)
         self.assertIn("+refs/pull/42/head:refs/synventis/head", fetch_arguments)
+
+
+class FileCollectionTest(unittest.TestCase):
+    def collect(self, pages, count, changed_files=None):
+        client = FakeRestClient(pages)
+        client.changed_files = changed_files
+        return fetch_pr_context._paginate_rest_list(
+            client, "pulls/42/files", "files", count,
+            fetch_pr_context._normalize_file,
+        )
+
+    def test_retains_type_replacement_across_pages(self):
+        first = [file_record(f"file-{index}") for index in range(99)]
+        first.append(file_record("replace", "removed", "symlink"))
+        for count in (100, 101):
+            with self.subTest(graphql_count=count):
+                files, completeness = self.collect([first, [file_record("replace")]], count, 100)
+                self.assertEqual(["removed", "added"], [file["status"] for file in files[-2:]])
+                self.assertEqual(["replace", "replace"], [file["path"] for file in files[-2:]])
+                self.assertEqual(100, completeness["retrieved_items"])
+                self.assertEqual(101, completeness["retrieved_records"])
+
+    def test_rejects_repeated_or_unexpected_same_path_records(self):
+        first = [file_record(f"file-{index}") for index in range(99)]
+        first.append(file_record("replace", "removed"))
+        for status, error in (("removed", "Duplicate item"), ("modified", "Unexpected PR file")):
+            with self.subTest(status=status), self.assertRaisesRegex(
+                fetch_pr_context.RetrievalError, error
+            ):
+                self.collect([first, [file_record("replace", status)]], 100)
+
+    def test_rejects_missing_logical_file(self):
+        with self.assertRaisesRegex(fetch_pr_context.RetrievalError, "expected 2, got 1"):
+            self.collect([[file_record("replace", "removed"), file_record("replace")]], 2, 2)
+
+    def test_rejects_reported_or_observed_file_cap(self):
+        with self.assertRaisesRegex(fetch_pr_context.RetrievalError, "3,000-record"):
+            self.collect([], 3_000)
+        records = [file_record("replace", "removed"), file_record("replace")]
+        records.extend(file_record(f"file-{index}") for index in range(2_998))
+        pages = [records[index:index + 100] for index in range(0, 3_000, 100)]
+        with self.assertRaisesRegex(fetch_pr_context.RetrievalError, "3,000-record"):
+            self.collect(pages, 2_999)
+
+
+class ContextClient:
+    def __init__(self, *, moved_head=False, resolved_thread=False):
+        self.moved_head = moved_head
+        self.resolved_thread = resolved_thread
+        self.core_reads = 0
+
+    def graphql(self, query, variables):
+        if query == fetch_pr_context.CORE_QUERY:
+            assert variables == {"owner": "acme", "repository": "widgets", "number": 42}
+            self.core_reads += 1
+            head = "moved" if self.moved_head and self.core_reads == 2 else "head"
+            counts = dict.fromkeys(("assignees", "labels", "reviewRequests", "comments"), 0)
+            counts.update(reviews=1, reviewThreads=1, commits=1, files=1)
+            pr = {
+                "id": "pr", "baseRefOid": "base", "headRefOid": head,
+                **{name: {"totalCount": count} for name, count in counts.items()},
+            }
+            return {"data": {"viewer": {"login": "reviewer", "url": "unused"},
+                             "repository": {"nameWithOwner": "acme/widgets", "pullRequest": pr}}}
+        assert variables == {"id": "pr", "cursor": None}
+        thread = review_thread(0, [thread_comment(0)])
+        if query == fetch_pr_context.REVIEW_THREADS_QUERY:
+            return connection_response("reviewThreads", [thread], 1)
+        if query == fetch_pr_context.THREAD_STATES_QUERY:
+            return connection_response(
+                "reviewThreads", [{**thread, "isResolved": self.resolved_thread}], 1,
+            )
+        collections = {
+            fetch_pr_context.ASSIGNEES_QUERY: "assignees",
+            fetch_pr_context.LABELS_QUERY: "labels",
+            fetch_pr_context.REVIEW_REQUESTS_QUERY: "reviewRequests",
+            fetch_pr_context.COMMENTS_QUERY: "comments",
+            fetch_pr_context.REVIEWS_QUERY: "reviews",
+        }
+        name = collections[query]
+        nodes = [{"id": "review", "state": "PENDING", "author": {"login": "reviewer"}}]
+        return connection_response(name, nodes if name == "reviews" else [], int(name == "reviews"))
+
+    def rest(self, endpoint, fields):
+        assert fields == {"per_page": 100, "page": 1}
+        return {
+            "repos/acme/widgets/pulls/42/commits": [{"sha": "head"}],
+            "repos/acme/widgets/pulls/42/files": [file_record("changed")],
+            "repos/acme/widgets/commits/head/check-runs": {"total_count": 0, "check_runs": []},
+            "repos/acme/widgets/commits/head/status": {"total_count": 0, "statuses": []},
+        }[endpoint]
+
+
+class CollectContextTest(unittest.TestCase):
+    def collect(self, **kwargs):
+        target = fetch_pr_context.PullRequestTarget.parse("acme/widgets#42")
+        return fetch_pr_context.collect_context(target, ContextClient(**kwargs))
+
+    def test_assembles_verified_snapshot(self):
+        context = self.collect()
+        completeness = context["completeness"]
+        self.assertTrue(completeness["consistent_snapshot"])
+        self.assertEqual(completeness["start_fingerprint"], completeness["end_fingerprint"])
+        self.assertEqual(1, completeness["collections"]["thread_state_readback"]["retrieved_items"])
+        self.assertEqual("changed", context["files"][0]["path"])
+        self.assertEqual("head", context["commits"][0]["sha"])
+        self.assertEqual("review", context["derived"]["pending_reviews_by_viewer"][0]["id"])
+        self.assertEqual(["thread-0"], context["derived"]["unresolved_thread_ids"])
+        self.assertEqual({"login": "reviewer"}, context["viewer"])
+        self.assertNotIn("diff_hunk", context["review_threads"][0]["comments"][0])
+
+    def test_rejects_changed_core_and_thread_state(self):
+        for field, error in (("moved_head", "Pull-request state"), ("resolved_thread", "Review-thread state")):
+            with self.subTest(field=field), self.assertRaisesRegex(fetch_pr_context.RetrievalError, error):
+                self.collect(**{field: True})
 
 
 class FailClosedCliTest(unittest.TestCase):

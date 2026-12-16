@@ -17,10 +17,11 @@ from datetime import UTC, datetime
 from typing import Any, Callable, TypeVar
 from urllib.parse import urlparse
 
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "2.0"
 PAGE_SIZE = 100
 MAX_PAGES = 10_000
 PULL_REQUEST_COMMIT_LIMIT = 250
+PULL_REQUEST_FILE_LIMIT = 3_000
 
 
 class RetrievalError(RuntimeError):
@@ -249,11 +250,6 @@ query FetchPullRequestCore($owner: String!, $repository: String!, $number: Int!)
       reviewThreads(first: 1) { totalCount }
     }
   }
-  rateLimit {
-    cost
-    remaining
-    resetAt
-  }
 }
 """
 
@@ -277,7 +273,7 @@ query FetchLabels($id: ID!, $cursor: String) {
     ... on PullRequest {
       labels(first: 100, after: $cursor) {
         totalCount
-        nodes { id name color description }
+        nodes { id name }
         pageInfo { hasNextPage endCursor }
       }
     }
@@ -378,7 +374,6 @@ startLine
 originalLine
 originalStartLine
 outdated
-diffHunk
 viewerDidAuthor
 replyTo { id fullDatabaseId }
 pullRequestReview {
@@ -552,6 +547,9 @@ def _paginate_rest_list(
     items: list[T] = []
     page = 1
     seen_items: set[tuple[str, str]] = set()
+    file_statuses: dict[str, set[str]] = {}
+    if name == "files" and expected_count >= PULL_REQUEST_FILE_LIMIT:
+        raise RetrievalError("Cannot verify completeness at GitHub's 3,000-record PR file limit")
     while True:
         if page > MAX_PAGES:
             raise RetrievalError(f"Exceeded pagination limit for {name}")
@@ -559,6 +557,22 @@ def _paginate_rest_list(
         nodes = _require_list(response, name)
         for raw_node in nodes:
             node = _require_dict(raw_node, f"{name}.item")
+            if name == "files":
+                path, status, sha = (node.get(key) for key in ("filename", "status", "sha"))
+                if not all(isinstance(value, str) and value for value in (path, status, sha)):
+                    raise RetrievalError("PR file record is missing its path, status, or blob SHA")
+                statuses = file_statuses.setdefault(path, set())
+                if status in statuses:
+                    raise RetrievalError(f"Duplicate item while paginating files: {path} ({status})")
+                statuses.add(status)
+                if len(statuses) > 1 and statuses != {"removed", "added"}:
+                    raise RetrievalError(f"Unexpected PR file records at {path}: {sorted(statuses)}")
+                items.append(normalize(node))
+                if len(items) >= PULL_REQUEST_FILE_LIMIT:
+                    raise RetrievalError(
+                        "Cannot verify completeness at GitHub's 3,000-record PR file limit"
+                    )
+                continue
             identity = _rest_item_identity(node, name)
             if identity in seen_items:
                 raise RetrievalError(f"Duplicate item while paginating {name}: {identity[1]}")
@@ -567,11 +581,25 @@ def _paginate_rest_list(
         if len(nodes) < PAGE_SIZE:
             break
         page += 1
-    if len(items) != expected_count:
+    retrieved_count = len(file_statuses) if name == "files" else len(items)
+    if name == "files" and len(items) != retrieved_count:
+        # GitHub's GraphQL count can include both sides of a type replacement.
+        if expected_count not in (retrieved_count, len(items)):
+            raise RetrievalError(
+                f"files item count is incomplete: expected {expected_count}, got {retrieved_count}"
+            )
+        metadata = _require_dict(client.rest(endpoint.removesuffix("/files"), {}), "PR metadata")
+        expected_count = metadata.get("changed_files")
+        if type(expected_count) is not int:
+            raise RetrievalError("GitHub response has no changed_files count for this PR")
+    if retrieved_count != expected_count:
         raise RetrievalError(
-            f"{name} item count is incomplete: expected {expected_count}, got {len(items)}"
+            f"{name} item count is incomplete: expected {expected_count}, got {retrieved_count}"
         )
-    return items, {"expected_items": expected_count, "retrieved_items": len(items), "pages": page}
+    completeness = {"expected_items": expected_count, "retrieved_items": retrieved_count, "pages": page}
+    if name == "files":
+        completeness["retrieved_records"] = len(items)
+    return items, completeness
 
 
 def _paginate_wrapped_rest_list(
@@ -618,7 +646,7 @@ def _paginate_wrapped_rest_list(
 
 
 def _rest_item_identity(node: dict[str, Any], name: str) -> tuple[str, str]:
-    for key in ("id", "filename", "sha"):
+    for key in ("id", "sha"):
         value = node.get(key)
         if isinstance(value, (int, str)):
             return key, str(value)
@@ -626,9 +654,9 @@ def _rest_item_identity(node: dict[str, Any], name: str) -> tuple[str, str]:
 
 
 def _actor(value: Any) -> dict[str, Any] | None:
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or "login" not in value:
         return None
-    return {key: value.get(key) for key in ("login", "name", "url") if key in value}
+    return {"login": value["login"]}
 
 
 def _reviewer(value: Any) -> dict[str, Any] | None:
@@ -636,7 +664,7 @@ def _reviewer(value: Any) -> dict[str, Any] | None:
         return None
     result = {
         "type": value.get("__typename"),
-        **{key: value.get(key) for key in ("login", "slug", "name", "url") if key in value},
+        **{key: value[key] for key in ("login", "slug") if key in value},
     }
     organization = value.get("organization")
     if isinstance(organization, dict):
@@ -695,7 +723,6 @@ def _normalize_core(response: dict[str, Any]) -> dict[str, Any]:
         }
     base_repository = pull_request.get("baseRepository") or {}
     head_repository = pull_request.get("headRepository") or {}
-    rate_limit = data.get("rateLimit")
     return {
         "viewer": _actor(viewer),
         "repository": {
@@ -744,7 +771,6 @@ def _normalize_core(response: dict[str, Any]) -> dict[str, Any]:
             else {"state": status_rollup.get("state"), "total_count": status_contexts},
         },
         "counts": counts,
-        "rate_limit": rate_limit,
     }
 
 
@@ -774,11 +800,7 @@ def _normalize_assignee(node: dict[str, Any]) -> dict[str, Any]:
 
 
 def _normalize_label(node: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "name": node.get("name"),
-        "color": node.get("color"),
-        "description": node.get("description"),
-    }
+    return {"name": node.get("name")}
 
 
 def _normalize_review_request(node: dict[str, Any]) -> dict[str, Any]:
@@ -843,7 +865,6 @@ def _normalize_thread_comment(node: dict[str, Any]) -> dict[str, Any]:
         "original_line": node.get("originalLine"),
         "original_start_line": node.get("originalStartLine"),
         "outdated": node.get("outdated"),
-        "diff_hunk": node.get("diffHunk"),
         "viewer_did_author": node.get("viewerDidAuthor"),
         "reply_to": None
         if not reply_to
@@ -1271,14 +1292,10 @@ def _normalize_file(node: dict[str, Any]) -> dict[str, Any]:
         "status": node.get("status"),
         "additions": node.get("additions"),
         "deletions": node.get("deletions"),
-        "changes": node.get("changes"),
-        "blob_url": node.get("blob_url"),
-        "raw_url": node.get("raw_url"),
     }
 
 
 def _normalize_check_run(node: dict[str, Any]) -> dict[str, Any]:
-    app = node.get("app") or {}
     return {
         "id": node.get("id"),
         "name": node.get("name"),
@@ -1287,9 +1304,7 @@ def _normalize_check_run(node: dict[str, Any]) -> dict[str, Any]:
         "started_at": node.get("started_at"),
         "completed_at": node.get("completed_at"),
         "details_url": node.get("details_url"),
-        "external_id": node.get("external_id"),
-        "head_sha": node.get("head_sha"),
-        "app": {"id": app.get("id"), "slug": app.get("slug"), "name": app.get("name")},
+        "app_slug": (node.get("app") or {}).get("slug"),
     }
 
 
@@ -1486,7 +1501,6 @@ def collect_context(target: PullRequestTarget, client: GhClient | None = None) -
             "end_fingerprint": end_fingerprint,
             "collections": completeness,
         },
-        "rate_limit": {"start": core_start.get("rate_limit"), "end": core_end.get("rate_limit")},
     }
 
 

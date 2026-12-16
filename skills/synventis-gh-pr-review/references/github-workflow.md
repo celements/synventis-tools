@@ -1,14 +1,12 @@
 # GitHub workflow
 
-## Contents
+## Check lifecycle and authorization
 
-- [Retrieve complete context](#retrieve-complete-context)
-- [Inspect the pinned change locally](#inspect-the-pinned-change-locally)
-- [Select a follow-up baseline](#select-a-follow-up-baseline)
-- [Prepare mutations](#prepare-mutations)
-- [Apply a human test-gap override](#apply-a-human-test-gap-override)
-- [Apply authorized mutations](#apply-authorized-mutations)
-- [Handle partial failure](#handle-partial-failure)
+A review request authorizes read-only work. Drafting authorizes drafts. Record separately authorized
+source edits, commits, pushes, GitHub actions, or Jira changes.
+
+Fetch minimal PR metadata first. Stop with `A draft PR is not ready for review.` if GitHub marks it
+as draft. Stop for informal Draft, WIP, and do-not-review markers unless the prompt overrides them.
 
 ## Retrieve complete context
 
@@ -26,6 +24,19 @@ reviewers, and every review thread and reply with current resolved and outdated 
 Git cannot provide that range, it uses the paginated commit-comparison API. It verifies either result
 against GitHub's reported PR commit count. The output records each collection's source, page and item
 counts, plus schema version, timestamp, and start/end snapshot fingerprints.
+
+The collector validates counts, identities, and cursor progress as pages arrive. Native
+`gh api --paginate --slurp` buffers pages before Python can reject inconsistencies, and nested
+thread replies require independent cursors. The collector keeps one traversal and validation
+strategy for these collections.
+
+For PR files, a removed/added pair at one path counts as one logical change. Both records are
+retained for inspection. When such a pair exists, verify the logical count against REST
+`changed_files`, since GraphQL may count both records. At 3,000 records the API may have truncated the list, so collection
+fails even when the reported count agrees. A pinned local diff remains usable for provisional work.
+
+The agent-facing payload keeps bodies and anchors for review, identifiers and permission flags
+for mutations, and ref, status, and count evidence for validation. Read change hunks from Git.
 
 Treat a nonzero exit as no usable snapshot. Do not salvage partial stdout or bypass the failure with
 an unpaginated command. Keep fetched bodies ephemeral by default; never persist credentials. A
@@ -92,10 +103,7 @@ for the verdict, a cross-cutting issue with no honest anchor, and validation lim
 duplicate a finding inline and in the summary.
 
 Each initial behavioral finding comment must already identify the behavior classification, baseline
-evidence, and testing consequence from the
-[finding schema](review-policy.md#finding-evidence-and-classification). Do not defer those details
-to the review summary or introduce a mandatory test merely because the finding was corrected.
-Explain any later evidence-based change through reassessment.
+evidence, and testing consequence from the [finding schema](review-policy.md#finding-evidence-and-classification).
 
 Batch validated initial comments into one review with exactly one event: `APPROVE`,
 `REQUEST_CHANGES`, or `COMMENT`. Put follow-up replies in their existing threads. Treat posting a

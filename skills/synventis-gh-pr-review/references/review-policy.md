@@ -51,6 +51,11 @@ unclear or the decision affects other parties.
 
 Do not cap finding count. Deduplicate findings that share one root cause and smallest remedy.
 
+Require a verified issue introduced, worsened, or exposed by the PR, a plausible failure in the
+operating model, and a contract violation with a viable fix in scope. Report maintainability issues
+when they meet those criteria. Leave style preferences and mechanically enforced checks to
+formatters, lint, or a separate code-quality pass.
+
 Require each finding to state:
 
 - location;
@@ -242,6 +247,12 @@ Creating, editing, or assigning Jira work requires explicit authorization; other
 draft with recommended scope and project.
 
 ## Reassessment output
+
+After material pushback, verify each checkable claim and attribute operational evidence that
+cannot be independently confirmed. Rebuild the contract and reconsider the finding and any
+dependent findings from first principles. If a posted claim materially changes, correct it in
+the thread when authorized. After a second informed disagreement, propose a direct human
+conversation if only preference or risk ownership remains. Preserve independently verified blockers.
 
 For every affected thread or finding, show:
 
