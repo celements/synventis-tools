@@ -98,15 +98,21 @@ and request renewed authorization after any material change.
 Protect an existing pending review from the authenticated user. Do not append, submit, or discard it
 without asking whether to use it.
 
-Prefer a valid line-anchored inline comment for each concrete code finding. Use a review summary only
-for the verdict, a cross-cutting issue with no honest anchor, and validation limitations. Do not
-duplicate a finding inline and in the summary.
+Draft exactly one comment per verified finding so the author can reply to and resolve each
+independently. Use a valid line anchor when available. If two issues can be fixed independently,
+give them separate comments even if they share a file, line, or theme. Keep multiple examples in
+one comment only when they demonstrate the same root cause and share one remedy.
+
+For a finding without a valid anchor, draft a standalone PR comment and post it only if authorized.
+Use the review summary for the verdict and validation limitations. Keep each finding in its own
+comment across both posting methods.
 
 Each initial behavioral finding comment must already identify the behavior classification, baseline
 evidence, and testing consequence from the [finding schema](review-policy.md#finding-evidence-and-classification).
 
-Batch validated initial comments into one review with exactly one event: `APPROVE`,
-`REQUEST_CHANGES`, or `COMMENT`. Put follow-up replies in their existing threads. Treat posting a
+Submit the separate inline comments together in one review with exactly one event: `APPROVE`,
+`REQUEST_CHANGES`, or `COMMENT`. Before submitting, check that each inline entry maps to one
+finding. Put follow-up replies in their existing threads. Treat posting a
 reply and resolving a thread as separate mutations. Correct materially wrong prior claims with a
 concise reply before resolving when both actions are authorized.
 
