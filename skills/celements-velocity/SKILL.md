@@ -17,7 +17,7 @@ Write VTL compatible with Apache Velocity 1.7 and consult its official [VTL refe
 
 Shared defaults are defined in `org.xwiki.velocity.internal.DefaultVelocityConfiguration` in the `celements-base/celements-xwiki-velocity` module. Applications can override properties and tools through `velocity.properties` and `velocity.tools` in `WEB-INF/xwiki.properties`. Check the target application's overrides when behavior differs from the shared defaults.
 
-- **Null assignment:** With the Celements default `directive.set.null.allowed=true`, `#set($value = ...)` replaces the previous value even when the result is null. Do not initialize the variable to `''` first.
+- **Null assignment:** With the Celements default `directive.set.null.allowed=true`, `#set($value = ...)` removes the local binding for a simple variable when the result is null. Assign directly without an empty-string initializer. In a chained context, removing the local binding can reveal an inherited value with the same name. If the result must render blank instead, assign `''` explicitly on the null path.
 - **Inline macros:** `velocimacro.permissions.allow.inline.local.scope=true` makes inline macro definitions local to the defining template. Do not assume another template can call them. This setting controls macro visibility, not the scope of variables assigned inside a macro.
 - **Java access:** Celements uses secure introspection and deprecated API checks. A public Java method is not necessarily callable from VTL; prefer the exposed ScriptServices and verify their template usage.
 
