@@ -4,6 +4,7 @@ Reusable Celements development guidance, installed through the npm-based [`skill
 
 ## Available Skills
 
+- `celements-class-definitions`: XWiki class schemas, typed fields, and migration from legacy class writers or definitions.
 - `celements-component`: XWiki components, Spring beans, and migration between them.
 - `celements-testing`: JUnit and EasyMock tests based on `AbstractComponentTest`.
 - `celements-webapp-vue-islands`: Vue islands integrated into legacy Celements pages.
